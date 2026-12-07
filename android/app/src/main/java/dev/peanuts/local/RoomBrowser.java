@@ -175,7 +175,7 @@ public final class RoomBrowser {
 
     private void forget(Entry e) {
         if (Build.VERSION.SDK_INT >= 34 && e.callback != null) {
-            try { Api34.unregister(nsd, (NsdManager.ServiceInfoCallback) e.callback); } catch (RuntimeException x) { /* already gone */ }
+            try { Api34.unregister(nsd, e.callback); } catch (RuntimeException x) { /* already gone */ }
             e.callback = null;
         }
     }
@@ -183,9 +183,14 @@ public final class RoomBrowser {
     /** API 34's NsdManager.registerServiceInfoCallback/unregisterServiceInfoCallback and NsdServiceInfo.getHostAddresses, called through reflection so the
      *  dex holds no direct reference to a member newer than minSdk: check-min-api.py fails a release on any such reference, guarded or not. */
     private static final class Api34 {
-        private static final Method register = method(NsdManager.class, "registerServiceInfoCallback", NsdServiceInfo.class, Executor.class, NsdManager.ServiceInfoCallback.class);
-        private static final Method unregister = method(NsdManager.class, "unregisterServiceInfoCallback", NsdManager.ServiceInfoCallback.class);
+        private static final Class<?> callback = cls("android.net.nsd.NsdManager$ServiceInfoCallback");
+        private static final Method register = method(NsdManager.class, "registerServiceInfoCallback", NsdServiceInfo.class, Executor.class, callback);
+        private static final Method unregister = method(NsdManager.class, "unregisterServiceInfoCallback", callback);
         private static final Method hosts = method(NsdServiceInfo.class, "getHostAddresses");
+
+        private static Class<?> cls(String name) {
+            try { return Class.forName(name); } catch (ClassNotFoundException e) { throw new IllegalStateException(name, e); }
+        }
 
         private static Method method(Class<?> owner, String name, Class<?>... types) {
             try { return owner.getMethod(name, types); } catch (NoSuchMethodException e) { throw new IllegalStateException(name, e); }
@@ -199,11 +204,11 @@ public final class RoomBrowser {
             }
         }
 
-        static void register(NsdManager nsd, NsdServiceInfo info, Executor executor, NsdManager.ServiceInfoCallback cb) {
+        static void register(NsdManager nsd, NsdServiceInfo info, Executor executor, Object cb) {
             call(register, nsd, info, executor, cb);
         }
 
-        static void unregister(NsdManager nsd, NsdManager.ServiceInfoCallback cb) {
+        static void unregister(NsdManager nsd, Object cb) {
             call(unregister, nsd, cb);
         }
 
