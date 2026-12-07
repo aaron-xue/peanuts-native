@@ -1,0 +1,171 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+# gh (kits.py / release-kits.sh) authenticates with GH_TOKEN; PN_KITS_REPO points the
+# kits pre-release at this fork instead of release-kits.sh's upstream default.
+env:
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+  PN_KITS_REPO: ${{ github.repository }}
+
+jobs:
+  release:
+    name: Build and publish the Peanuts release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      STAGE_WORK: ${{ runner.temp }}/stage-work
+    steps:
+      - name: Check out the tagged tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Set up the Android SDK and NDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407  # v3
+        with:
+          packages: 'platforms;android-36, build-tools;36.0.0, ndk;28.2.13676358'
+
+      - name: Install zsh, cmake and ninja
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends zsh cmake ninja-build
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Select JDK 17
+        run: |
+          jdk="${JAVA_HOME_17_X64:-$(ls -d /usr/lib/jvm/*17* 2>/dev/null | head -n 1)}"
+          [ -n "$jdk" ] || { echo '::error::no JDK 17 found'; exit 1; }
+          echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+          echo "$jdk/bin" >> "$GITHUB_PATH"
+          echo "JDK 17: $jdk"
+
+      - name: Resolve version and versionCode
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="${tag%%-*}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag $GITHUB_REF_NAME does not look like vX.Y.Z[-N]"; exit 1; }
+          IFS='.' read -r major minor patch <<< "$version"
+          # versionCode must only ever go up for the updater; adjust the formula if this fork's convention differs.
+          version_code=$(( major * 1000000 + minor * 1000 + patch ))
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "version=$version versionCode=$version_code (tag $GITHUB_REF_NAME)"
+
+      - name: Decode the signing, seeds and kits secrets
+        env:
+          NX_SIGN_STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+          NX_PREWARM_SEEDS_B64: ${{ secrets.NX_PREWARM_SEEDS_B64 }}
+          PN_KITS_KEY_B64: ${{ secrets.PN_KITS_KEY_B64 }}
+        run: |
+          : "${NX_SIGN_STORE_B64:?missing NX_SIGN_STORE_B64 secret}"
+          : "${NX_SIGN_ALIAS:?missing NX_SIGN_ALIAS secret}"
+          : "${NX_SIGN_PASS:?missing NX_SIGN_PASS secret}"
+          : "${NX_PREWARM_SEEDS_B64:?missing NX_PREWARM_SEEDS_B64 secret}"
+          : "${PN_KITS_KEY_B64:?missing PN_KITS_KEY_B64 secret}"
+
+          echo "$NX_SIGN_STORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          echo "NX_SIGN_STORE=$RUNNER_TEMP/keystore.jks" >> "$GITHUB_ENV"
+          echo "NX_SIGN_ALIAS=$NX_SIGN_ALIAS" >> "$GITHUB_ENV"
+          echo "NX_SIGN_PASS=$NX_SIGN_PASS" >> "$GITHUB_ENV"
+
+          seeds="$RUNNER_TEMP/seeds"
+          mkdir -p "$seeds"
+          echo "$NX_PREWARM_SEEDS_B64" | base64 -d | tar -xz -C "$seeds"
+          echo "PN_PREWARM_SEEDS=$seeds" >> "$GITHUB_ENV"
+
+          echo "$PN_KITS_KEY_B64" | base64 -d > "$RUNNER_TEMP/kits-key.pem"
+          echo "PN_KITS_KEY=$RUNNER_TEMP/kits-key.pem" >> "$GITHUB_ENV"
+
+      - name: Check the release prerequisites
+        run: |
+          test -f peanuts/kits/signing-key.pub || {
+            echo '::error::peanuts/kits/signing-key.pub is missing: run `python3 peanuts/scripts/kits.py keygen <private key file>` once and commit the public key (keep the private key out of git).'
+            exit 1
+          }
+          test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" || { echo '::error::the Android NDK is not at ANDROID_NDK_HOME'; exit 1; }
+          echo "prerequisites ok"
+
+      - name: Restore the on-device packer stage
+        id: stage-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809  # v4.2.4
+        with:
+          path: ${{ runner.temp }}/stage-work/stage
+          key: stage-${{ github.sha }}
+
+      - name: Build the on-device packer stage
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        run: |
+          zsh peanuts/scripts/ondevice-stage.sh "$STAGE_WORK" all
+
+      - name: Build the build kits
+        run: |
+          python3 peanuts/scripts/kits.py build --version "$VERSION"
+
+      - name: Publish the build kits
+        run: |
+          peanuts/scripts/release-kits.sh "$VERSION"
+
+      - name: Build the signed release APK
+        run: |
+          cd android/app
+          ./gradlew apk \
+            -PnxRelease=true \
+            -PnxApp=peanuts \
+            -PnxKits=remote \
+            -PnxGenericHost=true \
+            -PnxPackEngine=native \
+            -PnxPackStage="$STAGE_WORK/stage" \
+            -PnxVersion="$VERSION" \
+            -PnxVersionCode="$VERSION_CODE" \
+            --stacktrace
+
+      - name: Check the release APK
+        run: |
+          apk="android/app/out/peanuts-native-${VERSION}.apk"
+          test -f "$apk" || { echo "::error::no APK at $apk"; exit 1; }
+          python3 peanuts/scripts/check-min-api.py "$apk"
+          python3 peanuts/scripts/check-apk-holes.py "$apk"
+          PN_STAGE="$STAGE_WORK/stage" python3 dm/tools/tests/test_android_api31.py
+
+      - name: Publish the GitHub release
+        uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631  # v2.2.2
+        with:
+          files: android/app/out/peanuts-native-*.apk
+          name: ${{ steps.version.outputs.version }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          fail_on_unmatched_files: true
