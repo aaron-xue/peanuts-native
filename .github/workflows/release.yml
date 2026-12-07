@@ -3,6 +3,12 @@ name: release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 0.1.10 (required for manual runs)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -71,9 +77,13 @@ jobs:
       - name: Resolve version and versionCode
         id: version
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          version="${tag%%-*}"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag $GITHUB_REF_NAME does not look like vX.Y.Z[-N]"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = 'workflow_dispatch' ]; then
+            version="${{ inputs.version }}"
+          else
+            tag="${GITHUB_REF_NAME#v}"
+            version="${tag%%-*}"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version '$version' does not look like X.Y.Z (event $GITHUB_EVENT_NAME, ref $GITHUB_REF_NAME)"; exit 1; }
           IFS='.' read -r major minor patch <<< "$version"
           # versionCode must only ever go up for the updater; adjust the formula if this fork's convention differs.
           version_code=$(( major * 1000000 + minor * 1000 + patch ))
@@ -81,7 +91,7 @@ jobs:
           echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
-          echo "version=$version versionCode=$version_code (tag $GITHUB_REF_NAME)"
+          echo "version=$version versionCode=$version_code (event $GITHUB_EVENT_NAME)"
 
       - name: Decode the signing, seeds and kits secrets
         env:
