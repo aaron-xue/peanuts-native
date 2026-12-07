@@ -160,8 +160,28 @@ jobs:
           python3 peanuts/scripts/kits.py build --version "$VERSION"
 
       - name: Publish the build kits
+        # release-kits.sh is idempotent (an already-uploaded kit is skipped), so it is
+        # safe to retry the whole script: a transient 404 from the GitHub API while the
+        # freshly created kits release is still settling only costs one retry.
         run: |
-          peanuts/scripts/release-kits.sh "$VERSION"
+          attempt=0
+          max_attempts=4
+          while :; do
+            attempt=$((attempt + 1))
+            echo "::group::publish attempt $attempt/$max_attempts"
+            if peanuts/scripts/release-kits.sh "$VERSION"; then
+              echo "::endgroup::"
+              echo "build kits published on attempt $attempt"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "::error::release-kits.sh failed $max_attempts times"
+              exit 1
+            fi
+            echo "::warning::transient GitHub API error, retrying in 10s"
+            sleep 10
+          done
 
       - name: Build the signed release APK
         run: |
