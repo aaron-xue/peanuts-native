@@ -23,10 +23,14 @@ defaults:
 
 # gh (kits.py / release-kits.sh) authenticates with GH_TOKEN; PN_KITS_REPO points the
 # kits pre-release at this fork instead of release-kits.sh's upstream default.
+# PYTHONDONTWRITEBYTECODE keeps dm/games and peanuts/kits/games free of __pycache__:
+# release-kits.sh checks those trees with `git status --ignored`, so any .pyc written
+# while kits.py build runs would fail its "profiles are committed" check.
 env:
   GH_TOKEN: ${{ github.token }}
   GITHUB_TOKEN: ${{ github.token }}
   PN_KITS_REPO: ${{ github.repository }}
+  PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
   release:
