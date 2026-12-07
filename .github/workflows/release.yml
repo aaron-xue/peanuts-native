@@ -93,18 +93,16 @@ jobs:
           echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
           echo "version=$version versionCode=$version_code (event $GITHUB_EVENT_NAME)"
 
-      - name: Decode the signing, seeds and kits secrets
+      - name: Decode the signing and kits secrets
         env:
           NX_SIGN_STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
           NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
           NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
-          NX_PREWARM_SEEDS_B64: ${{ secrets.NX_PREWARM_SEEDS_B64 }}
           PN_KITS_KEY_B64: ${{ secrets.PN_KITS_KEY_B64 }}
         run: |
           : "${NX_SIGN_STORE_B64:?missing NX_SIGN_STORE_B64 secret}"
           : "${NX_SIGN_ALIAS:?missing NX_SIGN_ALIAS secret}"
           : "${NX_SIGN_PASS:?missing NX_SIGN_PASS secret}"
-          : "${NX_PREWARM_SEEDS_B64:?missing NX_PREWARM_SEEDS_B64 secret}"
           : "${PN_KITS_KEY_B64:?missing PN_KITS_KEY_B64 secret}"
 
           echo "$NX_SIGN_STORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
@@ -112,13 +110,25 @@ jobs:
           echo "NX_SIGN_ALIAS=$NX_SIGN_ALIAS" >> "$GITHUB_ENV"
           echo "NX_SIGN_PASS=$NX_SIGN_PASS" >> "$GITHUB_ENV"
 
-          seeds="$RUNNER_TEMP/seeds"
-          mkdir -p "$seeds"
-          echo "$NX_PREWARM_SEEDS_B64" | base64 -d | tar -xz -C "$seeds"
-          echo "PN_PREWARM_SEEDS=$seeds" >> "$GITHUB_ENV"
-
           echo "$PN_KITS_KEY_B64" | base64 -d > "$RUNNER_TEMP/kits-key.pem"
           echo "PN_KITS_KEY=$RUNNER_TEMP/kits-key.pem" >> "$GITHUB_ENV"
+
+      - name: Fetch the release seeds
+        run: |
+          seeds="$RUNNER_TEMP/seeds"
+          mkdir -p "$seeds"
+          gh release download seeds \
+            --repo "${{ github.repository }}" \
+            --pattern 'seeds.tar.gz' \
+            --dir "$RUNNER_TEMP"
+          tar -xz -C "$seeds" -f "$RUNNER_TEMP/seeds.tar.gz"
+          count=$(find "$seeds" -name '*.seed' | wc -l)
+          [ "$count" -eq "$(wc -l < peanuts/prewarm-sha256.tsv)" ] || {
+            echo "::error::expected $(wc -l < peanuts/prewarm-sha256.tsv) seeds, found $count (run sync-seeds first)"
+            exit 1
+          }
+          echo "PN_PREWARM_SEEDS=$seeds" >> "$GITHUB_ENV"
+          echo "unpacked $count release seeds"
 
       - name: Check the release prerequisites
         run: |
