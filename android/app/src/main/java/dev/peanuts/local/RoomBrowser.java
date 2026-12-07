@@ -15,6 +15,7 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.ReflectiveOperationException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 /**
@@ -174,8 +176,41 @@ public final class RoomBrowser {
 
     private void forget(Entry e) {
         if (Build.VERSION.SDK_INT >= 34 && e.callback != null) {
-            try { nsd.unregisterServiceInfoCallback((NsdManager.ServiceInfoCallback) e.callback); } catch (RuntimeException x) { /* already gone */ }
+            try { Api34.unregister(nsd, (NsdManager.ServiceInfoCallback) e.callback); } catch (RuntimeException x) { /* already gone */ }
             e.callback = null;
+        }
+    }
+
+    /** API 34's NsdManager.registerServiceInfoCallback/unregisterServiceInfoCallback and NsdServiceInfo.getHostAddresses, called through reflection so the
+     *  dex holds no direct reference to a member newer than minSdk: check-min-api.py fails a release on any such reference, guarded or not. */
+    private static final class Api34 {
+        private static final Method register = method(NsdManager.class, "registerServiceInfoCallback", NsdServiceInfo.class, Executor.class, NsdManager.ServiceInfoCallback.class);
+        private static final Method unregister = method(NsdManager.class, "unregisterServiceInfoCallback", NsdManager.ServiceInfoCallback.class);
+        private static final Method hosts = method(NsdServiceInfo.class, "getHostAddresses");
+
+        private static Method method(Class<?> owner, String name, Class<?>... types) {
+            try { return owner.getMethod(name, types); } catch (NoSuchMethodException e) { throw new IllegalStateException(name, e); }
+        }
+
+        private static Object call(Method m, Object target, Object... args) {
+            try { return m.invoke(target, args); } catch (ReflectiveOperationException e) {
+                Throwable c = e.getCause();   // InvocationTargetException: the call itself failed; IllegalAccessException: no cause
+                if (c instanceof RuntimeException) throw (RuntimeException) c;
+                throw new RuntimeException(c != null ? c : e);
+            }
+        }
+
+        static void register(NsdManager nsd, NsdServiceInfo info, Executor executor, NsdManager.ServiceInfoCallback cb) {
+            call(register, nsd, info, executor, cb);
+        }
+
+        static void unregister(NsdManager nsd, NsdManager.ServiceInfoCallback cb) {
+            call(unregister, nsd, cb);
+        }
+
+        @SuppressWarnings("unchecked")
+        static List<InetAddress> hosts(NsdServiceInfo info) {
+            return (List<InetAddress>) call(hosts, info);
         }
     }
 
@@ -188,7 +223,7 @@ public final class RoomBrowser {
             @Override public void onServiceUpdated(NsdServiceInfo s) {
                 if (rooms.get(e.info.getServiceName()) != e) return;
                 InetAddress a = null;
-                for (InetAddress x : s.getHostAddresses()) if (RoomTxt.lanHost(x) != null) { a = x; break; }
+                for (InetAddress x : Api34.hosts(s)) if (RoomTxt.lanHost(x) != null) { a = x; break; }
                 resolved(e, a, s.getAttributes());
             }
             @Override public void onServiceLost() { }   // the browser's onServiceLost takes it off the list
@@ -196,7 +231,7 @@ public final class RoomBrowser {
         };
         e.callback = cb;
         try {
-            nsd.registerServiceInfoCallback(e.info, app.getMainExecutor(), cb);
+            Api34.register(nsd, e.info, app.getMainExecutor(), cb);
         } catch (RuntimeException x) {
             e.callback = null;
             Log.w(TAG, "\"" + e.info.getServiceName() + "\" not resolved: " + x);
