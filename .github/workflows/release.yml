@@ -209,6 +209,7 @@ jobs:
         uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631  # v2.2.2
         with:
           files: android/app/out/peanuts-native-*.apk
+          tag_name: v${{ steps.version.outputs.version }}
           name: ${{ steps.version.outputs.version }}
           draft: false
           prerelease: false
